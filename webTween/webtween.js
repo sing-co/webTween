@@ -348,12 +348,12 @@
     this.TweenInfo = tweenInfo;
     this.PlaybackState = PlaybackState.Begin;
     this.Completed = new Signal();
-    this._goals = readGoals(goals);
+    this._goals = readGoals(goals, instance);
     this._elapsed = 0;
     this._startTime = 0;
     this._pausedFrom = null;
   }
-  function readGoals(goals) {
+  function readGoals(goals, instance) {
     if (!goals || typeof goals !== "object") {
       throw oops(
         "The third thing you give Create should be a list of goals, like { X: 100, Transparency: 0.5 }."
@@ -361,6 +361,7 @@
     }
     return Object.keys(goals).map(function(name) {
       var value = goals[name];
+      if (instance && instance._tweenProp) return read3DGoal(instance, name, value);
       var moveName = TRANSFORM_NAMES[name.toLowerCase()];
       if (moveName) {
         var target = moveName === "Rotation" ? parseAngle(value) : moveName === "Scale" ? Number(value) : parseLength(value, moveName);
@@ -404,6 +405,20 @@
       };
     });
   }
+  function read3DGoal(instance, name, value) {
+    var prop = instance._tweenProp(name);
+    if (!prop) {
+      throw oops(
+        `Can't animate "` + name + '" on ' + (instance.Name || "this") + ". Try one of: " + instance._tweenNames.join(", ") + "."
+      );
+    }
+    return { id: "prop:" + prop.key, kind: "prop", key: prop.key, prop, target: prop.parse(value) };
+  }
+  function blend(from, to, alpha) {
+    return from.map(function(n, i) {
+      return n + (to[i] - n) * alpha;
+    });
+  }
   Tween.prototype._isRunning = function() {
     var s = this.PlaybackState;
     return s === "Playing" || s === "Delayed" || s === "Paused";
@@ -417,7 +432,7 @@
   };
   Tween.prototype._hold = function() {
     var m = memoryOf(this.Instance);
-    if (m.holds++ === 0) {
+    if (m.holds++ === 0 && this.Instance.style) {
       m.savedTransition = this.Instance.style.transition;
       this.Instance.style.transition = "none";
     }
@@ -425,7 +440,7 @@
   Tween.prototype._release = function() {
     var el = this.Instance, m = memoryOf(el);
     m.tweens.delete(this);
-    if (--m.holds === 0) {
+    if (--m.holds === 0 && el.style) {
       void getComputedStyle(el).opacity;
       el.style.transition = m.savedTransition;
     }
@@ -433,6 +448,10 @@
   Tween.prototype._capture = function() {
     var el = this.Instance, move = memoryOf(el).move;
     this._goals.forEach(function(goal) {
+      if (goal.kind === "prop") {
+        goal.start = goal.prop.read();
+        return;
+      }
       if (goal.kind === "move") {
         if (goal.key === "X" || goal.key === "Y") {
           var start = move[goal.key];
@@ -457,6 +476,10 @@
   Tween.prototype._apply = function(alpha) {
     var el = this.Instance, m = memoryOf(el), moved = false;
     this._goals.forEach(function(goal) {
+      if (goal.kind === "prop") {
+        goal.prop.write(blend(goal.start, goal.target, alpha));
+        return;
+      }
       if (goal.kind === "move") {
         moved = true;
         if (goal.key === "X" || goal.key === "Y") {
@@ -491,6 +514,10 @@
   Tween.prototype._applyEnd = function(backAtStart) {
     var el = this.Instance, m = memoryOf(el), moved = false;
     this._goals.forEach(function(goal) {
+      if (goal.kind === "prop") {
+        goal.prop.write((backAtStart ? goal.start : goal.target).slice());
+        return;
+      }
       if (goal.kind === "move") {
         moved = true;
         m.move[goal.key] = backAtStart ? goal.start : goal.target;
@@ -610,7 +637,8 @@
   var TweenService = {
     /**
      * Make a tween.
-     *   thing:     an element, or a CSS selector like "#box" or ".card"
+     *   thing:     an element, a CSS selector like "#box" or ".card", or a 3D thing
+     *              (an Element3D, scene.Camera or scene.Light)
      *   tweenInfo: a TweenInfo (or leave it out for the default: 1 second, Quad, Out)
      *   goals:     what it should look like at the end, e.g. { X: 100, Transparency: 0.5 }
      */
@@ -623,7 +651,7 @@
             `Couldn't find anything on the page matching "` + thing + '".'
           );
       }
-      if (!el || el.nodeType !== 1) {
+      if (!el || el.nodeType !== 1 && !el._tweenProp) {
         throw oops(
           'The first thing you give Create should be an element on the page, or a selector like "#box".'
         );
@@ -896,7 +924,7 @@
     if (kind === "timeline") return thing.Name;
     if (kind === "function") return thing.name ? thing.name + "()" : "function";
     var el = thing.Instance;
-    var who = el.id ? "#" + el.id : el.classList.length ? "." + el.classList[0] : el.tagName.toLowerCase();
+    var who = !el.tagName ? el.Name || "3D" : el.id ? "#" + el.id : el.classList.length ? "." + el.classList[0] : el.tagName.toLowerCase();
     var what = thing._goals.map(function(goal) {
       return goal.key || goal.cssName;
     });
@@ -1040,6 +1068,67 @@
       return hex.charAt(0) === "#" ? hex : "#" + hex;
     }
   };
+
+  // src/public/animation/Vector3.js
+  function Vector3(x, y, z) {
+    if (!(this instanceof Vector3)) return new Vector3(x, y, z);
+    this.X = x === void 0 ? 0 : Number(x);
+    this.Y = y === void 0 ? 0 : Number(y);
+    this.Z = z === void 0 ? 0 : Number(z);
+    Object.freeze(this);
+  }
+  Vector3["new"] = function(x, y, z) {
+    return new Vector3(x, y, z);
+  };
+  Vector3.prototype.Add = function(other) {
+    other = toVector3(other);
+    return new Vector3(this.X + other.X, this.Y + other.Y, this.Z + other.Z);
+  };
+  Vector3.prototype.Sub = function(other) {
+    other = toVector3(other);
+    return new Vector3(this.X - other.X, this.Y - other.Y, this.Z - other.Z);
+  };
+  Vector3.prototype.Mul = function(n) {
+    if (typeof n === "number") return new Vector3(this.X * n, this.Y * n, this.Z * n);
+    n = toVector3(n);
+    return new Vector3(this.X * n.X, this.Y * n.Y, this.Z * n.Z);
+  };
+  Vector3.prototype.Lerp = function(other, alpha) {
+    other = toVector3(other);
+    return new Vector3(
+      this.X + (other.X - this.X) * alpha,
+      this.Y + (other.Y - this.Y) * alpha,
+      this.Z + (other.Z - this.Z) * alpha
+    );
+  };
+  Object.defineProperty(Vector3.prototype, "Magnitude", {
+    get: function() {
+      return Math.sqrt(this.X * this.X + this.Y * this.Y + this.Z * this.Z);
+    }
+  });
+  Vector3.prototype.toString = function() {
+    return this.X + ", " + this.Y + ", " + this.Z;
+  };
+  Vector3.prototype.add = Vector3.prototype.Add;
+  Vector3.prototype.sub = Vector3.prototype.Sub;
+  Vector3.prototype.mul = Vector3.prototype.Mul;
+  Vector3.prototype.lerp = Vector3.prototype.Lerp;
+  Vector3.zero = new Vector3(0, 0, 0);
+  Vector3.one = new Vector3(1, 1, 1);
+  function toVector3(value, what) {
+    if (value instanceof Vector3) return value;
+    if (typeof value === "number") return new Vector3(value, value, value);
+    if (Array.isArray(value) && value.length === 3) return new Vector3(value[0], value[1], value[2]);
+    if (value && typeof value === "object") {
+      var x = value.X !== void 0 ? value.X : value.x;
+      var y = value.Y !== void 0 ? value.Y : value.y;
+      var z = value.Z !== void 0 ? value.Z : value.z;
+      if (x !== void 0 || y !== void 0 || z !== void 0) return new Vector3(x || 0, y || 0, z || 0);
+    }
+    throw oops(
+      (what ? what + " should be" : "Expected") + " a Vector3, like Vector3.new(0, 1, 0). You gave: " + value
+    );
+  }
 
   // src/public/animation/ScrollableFrame.js
   function ScrollableFrame(src, keyframeEvents, keyframeTriggers, options) {
@@ -2248,9 +2337,9 @@
     var alpha = this.Duration > 0 ? Math.min(1, (now - this._startTime) / 1e3 / this.Duration) : 1;
     var eased = TweenService.GetValue(alpha, this.EasingStyle, "Out");
     this._spin = this._from + (this._to - this._from) * eased;
-    var step = this._step(), spin = this._spin, radius = this.Radius;
+    var step = this._step(), spin2 = this._spin, radius = this.Radius;
     this.Cards.forEach(function(card, i) {
-      card.Instance.style.transform = "translate(-50%, -50%) rotateY(" + round(spin + i * step) + "deg) translateZ(" + radius + "px)";
+      card.Instance.style.transform = "translate(-50%, -50%) rotateY(" + round(spin2 + i * step) + "deg) translateZ(" + radius + "px)";
     });
   };
   Carousel.prototype._onWheel = function(e) {
@@ -2965,14 +3054,14 @@
       if (typeof spot.X !== "number" || typeof spot.Y !== "number") {
         throw oops("Hotspot number " + (i + 1) + " needs an X and a Y, in percent.");
       }
-      var dot = document.createElement("button");
-      dot.type = "button";
-      dot.className = "webtween-spot";
-      dot.style.left = spot.X + "%";
-      dot.style.top = spot.Y + "%";
-      dot.setAttribute("aria-expanded", "false");
-      dot.setAttribute("aria-label", spot.Title || "Detail " + (i + 1));
-      dot.setAttribute("aria-controls", id + "-" + i);
+      var dot2 = document.createElement("button");
+      dot2.type = "button";
+      dot2.className = "webtween-spot";
+      dot2.style.left = spot.X + "%";
+      dot2.style.top = spot.Y + "%";
+      dot2.setAttribute("aria-expanded", "false");
+      dot2.setAttribute("aria-label", spot.Title || "Detail " + (i + 1));
+      dot2.setAttribute("aria-controls", id + "-" + i);
       var card = document.createElement("div");
       card.className = "webtween-spot-card";
       card.id = id + "-" + i;
@@ -2992,21 +3081,21 @@
       card.style[up ? "bottom" : "top"] = (up ? 100 - spot.Y : spot.Y) + "%";
       card.style.margin = up ? "0 0 26px" : "26px 0 0";
       card.style.transformOrigin = (up ? "bottom " : "top ") + (left ? "right" : "left");
-      dot.addEventListener("click", function() {
+      dot2.addEventListener("click", function() {
         if (self.Current === i) self.Close();
         else self.Open(i);
       });
-      box.append(dot, card);
-      return { dot, card };
+      box.append(dot2, card);
+      return { dot: dot2, card };
     });
     this._onOutside = function(e) {
       if (!box.contains(e.target)) self.Close();
     };
     this._onKey = function(e) {
       if (e.key === "Escape" && self.Current >= 0) {
-        var dot = self.Spots[self.Current].dot;
+        var dot2 = self.Spots[self.Current].dot;
         self.Close();
-        dot.focus();
+        dot2.focus();
       }
     };
     document.addEventListener("pointerdown", this._onOutside);
@@ -3202,6 +3291,1276 @@
     ".webtween-spin-hint-gone { opacity: 0; }"
   ].join("\n");
 
+  // src/hidden/three/colors.js
+  var painter = null;
+  var known = {};
+  function colorToNumbers(value, what) {
+    if (Array.isArray(value) && value.length >= 3) return [value[0], value[1], value[2]];
+    var text = String(value);
+    if (known[text]) return known[text].slice();
+    if (!painter) {
+      var canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      painter = canvas.getContext("2d", { willReadFrequently: true });
+    }
+    var results = ["#010203", "#fefdfc"].map(function(start) {
+      painter.clearRect(0, 0, 1, 1);
+      painter.fillStyle = start;
+      painter.fillStyle = text;
+      painter.fillRect(0, 0, 1, 1);
+      return Array.prototype.slice.call(painter.getImageData(0, 0, 1, 1).data, 0, 3);
+    });
+    if (results[0].join() !== results[1].join()) {
+      throw oops((what || "Color") + ' should be a colour, like Color3.fromRGB(255, 120, 0) or "tomato". You gave: ' + value);
+    }
+    known[text] = results[0].map(function(n) {
+      return n / 255;
+    });
+    return known[text].slice();
+  }
+
+  // src/hidden/three/props.js
+  function defineProps(Thing, spec) {
+    Object.keys(spec).forEach(function(name) {
+      var kind = spec[name];
+      Object.defineProperty(Thing.prototype, name, {
+        configurable: true,
+        enumerable: true,
+        get: function() {
+          var v = this._v[name];
+          if (kind === "vector") return new Vector3(v[0], v[1], v[2]);
+          if (kind === "color") return "rgb(" + v.map(function(n) {
+            return Math.round(n * 255);
+          }).join(", ") + ")";
+          return v[0];
+        },
+        set: function(value) {
+          this._v[name] = toNumbers(kind, value, name);
+          this._changed(name);
+        }
+      });
+    });
+    Thing.prototype._tweenProp = function(name) {
+      var key = null;
+      Object.keys(spec).forEach(function(k) {
+        if (k.toLowerCase() === String(name).toLowerCase()) key = k;
+      });
+      if (!key) return null;
+      var self = this, kind = spec[key];
+      return {
+        key,
+        parse: function(value) {
+          return toNumbers(kind, value, key);
+        },
+        read: function() {
+          return self._v[key].slice();
+        },
+        write: function(numbers) {
+          self._v[key] = numbers;
+          self._changed(key);
+        }
+      };
+    };
+    Thing.prototype._tweenNames = Object.keys(spec);
+  }
+  function toNumbers(kind, value, name) {
+    if (kind === "vector") {
+      var v = toVector3(value, name);
+      return [v.X, v.Y, v.Z];
+    }
+    if (kind === "color") return colorToNumbers(value, name);
+    var n = Number(value);
+    if (!isFinite(n)) throw oops(name + " should be a number. You gave: " + value);
+    return [n];
+  }
+
+  // src/hidden/three/gl.js
+  var VERTEX = [
+    "#version 300 es",
+    "in vec3 aPos; in vec3 aNormal; in vec2 aUV; in vec4 aColor;",
+    "uniform mat4 uModel, uViewProj; uniform mat3 uNormalMat;",
+    "out vec3 vNormal; out vec3 vWorld; out vec2 vUV; out vec4 vColor;",
+    "void main() {",
+    "  vec4 world = uModel * vec4(aPos, 1.0);",
+    "  vWorld = world.xyz; vNormal = uNormalMat * aNormal; vUV = aUV; vColor = aColor;",
+    "  gl_Position = uViewProj * world;",
+    "}"
+  ].join("\n");
+  var FRAGMENT = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec3 vNormal; in vec3 vWorld; in vec2 vUV; in vec4 vColor;",
+    "uniform vec4 uColor; uniform sampler2D uTex; uniform bool uHasTex; uniform float uCutoff;",
+    "uniform vec3 uLightDir; uniform vec3 uLightColor; uniform float uBrightness; uniform float uAmbient;",
+    "uniform vec3 uCamPos; uniform float uShine; uniform float uSpec; uniform bool uUnlit;",
+    "out vec4 outColor;",
+    "void main() {",
+    "  vec4 base = uColor * vColor;",
+    "  if (uHasTex) base *= texture(uTex, vUV);",
+    "  if (base.a < uCutoff) discard;",
+    "  vec3 col = base.rgb;",
+    "  if (!uUnlit) {",
+    "    vec3 n = normalize(vNormal); if (!gl_FrontFacing) n = -n;",
+    "    vec3 l = normalize(-uLightDir);",
+    "    float diff = max(dot(n, l), 0.0);",
+    "    float sky = 0.5 + 0.5 * n.y;",
+    "    vec3 fill = uAmbient * mix(vec3(0.45, 0.45, 0.5), vec3(1.0, 1.0, 1.05), sky);",
+    "    vec3 v = normalize(uCamPos - vWorld);",
+    "    vec3 h = normalize(l + v);",
+    "    float spec = diff > 0.0 ? pow(max(dot(n, h), 0.0), uShine) * uSpec : 0.0;",
+    "    vec3 light = uLightColor * uBrightness;",
+    "    col = base.rgb * (fill + light * diff) + light * spec;",
+    "  }",
+    "  outColor = vec4(col * base.a, base.a);",
+    // the page expects colours pre-multiplied by see-through-ness
+    "}"
+  ].join("\n");
+  function compile(gl, type, source) {
+    var shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error("WebTween 3D shader: " + gl.getShaderInfoLog(shader));
+    return shader;
+  }
+  function makeProgram(gl) {
+    var program = gl.createProgram();
+    gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX));
+    gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT));
+    gl.bindAttribLocation(program, 0, "aPos");
+    gl.bindAttribLocation(program, 1, "aNormal");
+    gl.bindAttribLocation(program, 2, "aUV");
+    gl.bindAttribLocation(program, 3, "aColor");
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("WebTween 3D: " + gl.getProgramInfoLog(program));
+    var u = {};
+    [
+      "uModel",
+      "uViewProj",
+      "uNormalMat",
+      "uColor",
+      "uTex",
+      "uHasTex",
+      "uCutoff",
+      "uLightDir",
+      "uLightColor",
+      "uBrightness",
+      "uAmbient",
+      "uCamPos",
+      "uShine",
+      "uSpec",
+      "uUnlit"
+    ].forEach(function(name) {
+      u[name] = gl.getUniformLocation(program, name);
+    });
+    return { program, u };
+  }
+  function upload(gl, geometry) {
+    var vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    function attribute(slot, data, size) {
+      if (!data) {
+        gl.disableVertexAttribArray(slot);
+        return;
+      }
+      var buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(slot);
+      gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 0, 0);
+    }
+    attribute(0, geometry.positions, 3);
+    attribute(1, geometry.normals, 3);
+    attribute(2, geometry.uvs, 2);
+    attribute(3, geometry.colors, 4);
+    var ib = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geometry.indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    var texture = null;
+    if (geometry.image && geometry.uvs) {
+      texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, geometry.image);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    }
+    return {
+      vao,
+      count: geometry.indices.length,
+      texture,
+      hasColors: !!geometry.colors,
+      buffers: [ib]
+    };
+  }
+
+  // src/hidden/three/math.js
+  function identity() {
+    var m = new Float32Array(16);
+    m[0] = m[5] = m[10] = m[15] = 1;
+    return m;
+  }
+  function multiply(a, b) {
+    var out = new Float32Array(16);
+    for (var col = 0; col < 4; col++) {
+      for (var row = 0; row < 4; row++) {
+        var sum = 0;
+        for (var k = 0; k < 4; k++) sum += a[k * 4 + row] * b[col * 4 + k];
+        out[col * 4 + row] = sum;
+      }
+    }
+    return out;
+  }
+  function translation(x, y, z) {
+    var m = identity();
+    m[12] = x;
+    m[13] = y;
+    m[14] = z;
+    return m;
+  }
+  function scaling(x, y, z) {
+    var m = identity();
+    m[0] = x;
+    m[5] = y;
+    m[10] = z;
+    return m;
+  }
+  function rotation(xDeg, yDeg, zDeg) {
+    var r = Math.PI / 180;
+    var cx = Math.cos(xDeg * r), sx = Math.sin(xDeg * r);
+    var cy = Math.cos(yDeg * r), sy = Math.sin(yDeg * r);
+    var cz = Math.cos(zDeg * r), sz = Math.sin(zDeg * r);
+    var turnX = identity(), turnY = identity(), turnZ = identity();
+    turnX[5] = cx;
+    turnX[6] = sx;
+    turnX[9] = -sx;
+    turnX[10] = cx;
+    turnY[0] = cy;
+    turnY[2] = -sy;
+    turnY[8] = sy;
+    turnY[10] = cy;
+    turnZ[0] = cz;
+    turnZ[1] = sz;
+    turnZ[4] = -sz;
+    turnZ[5] = cz;
+    return multiply(turnY, multiply(turnX, turnZ));
+  }
+  function fromQuaternion(q) {
+    var x = q[0], y = q[1], z = q[2], w = q[3];
+    var m = identity();
+    m[0] = 1 - 2 * (y * y + z * z);
+    m[1] = 2 * (x * y + z * w);
+    m[2] = 2 * (x * z - y * w);
+    m[4] = 2 * (x * y - z * w);
+    m[5] = 1 - 2 * (x * x + z * z);
+    m[6] = 2 * (y * z + x * w);
+    m[8] = 2 * (x * z + y * w);
+    m[9] = 2 * (y * z - x * w);
+    m[10] = 1 - 2 * (x * x + y * y);
+    return m;
+  }
+  function perspective(fovDeg, aspect, near, far) {
+    var f = 1 / Math.tan(fovDeg * Math.PI / 360);
+    var nf = 1 / (near - far);
+    var m = new Float32Array(16);
+    m[0] = f / aspect;
+    m[5] = f;
+    m[10] = (far + near) * nf;
+    m[11] = -1;
+    m[14] = 2 * far * near * nf;
+    return m;
+  }
+  function normalize(v) {
+    var len = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) || 1;
+    return [v[0] / len, v[1] / len, v[2] / len];
+  }
+  function cross(a, b) {
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  }
+  function dot(a, b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  }
+  function lookAt(eye, target) {
+    var z = normalize([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]);
+    var up = Math.abs(z[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0];
+    var x = normalize(cross(up, z));
+    var y = cross(z, x);
+    var m = identity();
+    m[0] = x[0];
+    m[4] = x[1];
+    m[8] = x[2];
+    m[1] = y[0];
+    m[5] = y[1];
+    m[9] = y[2];
+    m[2] = z[0];
+    m[6] = z[1];
+    m[10] = z[2];
+    m[12] = -dot(x, eye);
+    m[13] = -dot(y, eye);
+    m[14] = -dot(z, eye);
+    return m;
+  }
+  function normalMatrix(m) {
+    var a00 = m[0], a01 = m[4], a02 = m[8];
+    var a10 = m[1], a11 = m[5], a12 = m[9];
+    var a20 = m[2], a21 = m[6], a22 = m[10];
+    var c00 = a11 * a22 - a12 * a21, c01 = a12 * a20 - a10 * a22, c02 = a10 * a21 - a11 * a20;
+    var c10 = a02 * a21 - a01 * a22, c11 = a00 * a22 - a02 * a20, c12 = a01 * a20 - a00 * a21;
+    var c20 = a01 * a12 - a02 * a11, c21 = a02 * a10 - a00 * a12, c22 = a00 * a11 - a01 * a10;
+    var det = a00 * c00 + a01 * c01 + a02 * c02 || 1;
+    var out = new Float32Array(9);
+    out[0] = c00 / det;
+    out[3] = c01 / det;
+    out[6] = c02 / det;
+    out[1] = c10 / det;
+    out[4] = c11 / det;
+    out[7] = c12 / det;
+    out[2] = c20 / det;
+    out[5] = c21 / det;
+    out[8] = c22 / det;
+    return out;
+  }
+  function transformPoint(m, x, y, z) {
+    return [
+      m[0] * x + m[4] * y + m[8] * z + m[12],
+      m[1] * x + m[5] * y + m[9] * z + m[13],
+      m[2] * x + m[6] * y + m[10] * z + m[14]
+    ];
+  }
+
+  // src/public/3d/Render3D.js
+  function Render3D(settings) {
+    if (!(this instanceof Render3D)) return new Render3D(settings);
+    settings = settings || {};
+    if (!settings.Parent) {
+      throw oops('Render3D needs a Parent: where the 3D frame goes on the page, like Parent: "#hero".');
+    }
+    addStyles("Render3D", RENDER_3D_CSS);
+    this._isScene = true;
+    this._children = [];
+    this._frame = null;
+    this._onScreen = true;
+    this._gpu = /* @__PURE__ */ new Map();
+    this.Instance = document.createElement("div");
+    this.Instance.className = "webtween-3d";
+    var height = settings.Height === void 0 ? 400 : settings.Height;
+    this.Instance.style.height = typeof height === "number" ? height + "px" : height;
+    if (settings.Background) this.Instance.style.background = settings.Background;
+    this.Canvas = document.createElement("canvas");
+    this.Instance.appendChild(this.Canvas);
+    findElement(settings.Parent, "3D frame").appendChild(this.Instance);
+    this.Camera = new Camera3D(this, settings.Camera || {});
+    this.Light = new Light3D(this, settings.Light || {});
+    var gl = this.Canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: true });
+    if (!gl) {
+      console.warn("WebTween: this browser can't draw 3D (no WebGL 2), so the 3D frame stays empty.");
+      this._gl = null;
+      return;
+    }
+    this._gl = gl;
+    this._shader = makeProgram(gl);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    var self = this;
+    if (window.ResizeObserver) {
+      this._sizeWatcher = new ResizeObserver(function() {
+        self._changed();
+      });
+      this._sizeWatcher.observe(this.Instance);
+    }
+    if (window.IntersectionObserver) {
+      this._screenWatcher = new IntersectionObserver(function(entries) {
+        self._onScreen = entries[entries.length - 1].isIntersecting;
+        if (self._onScreen && self._missedFrame) self._changed();
+      });
+      this._screenWatcher.observe(this.Instance);
+    }
+    if (settings.DragToRotate) this._letDrag();
+    this._changed();
+  }
+  Render3D.prototype._changed = function() {
+    if (this._frame !== null || !this._gl) return;
+    var self = this;
+    this._frame = requestAnimationFrame(function() {
+      self._frame = null;
+      self._draw();
+    });
+  };
+  Render3D.prototype.Render = function() {
+    if (this._gl) this._draw();
+  };
+  Render3D.prototype._draw = function() {
+    if (!this._onScreen) {
+      this._missedFrame = true;
+      return;
+    }
+    this._missedFrame = false;
+    var gl = this._gl, canvas = this.Canvas;
+    var ratio2 = Math.min(window.devicePixelRatio || 1, 2);
+    var w = Math.max(1, Math.round(canvas.clientWidth * ratio2));
+    var h = Math.max(1, Math.round(canvas.clientHeight * ratio2));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    var cam = this.Camera._v, light = this.Light._v;
+    var eye = cam.Position;
+    var viewProj = multiply(perspective(cam.FieldOfView[0], w / h, 0.05, 1e3), lookAt(eye, cam.LookAt));
+    var list = [];
+    this._children.forEach(function(child) {
+      child._collect(null, list);
+    });
+    var s = this._shader, u = s.u;
+    gl.useProgram(s.program);
+    gl.uniformMatrix4fv(u.uViewProj, false, viewProj);
+    gl.uniform3fv(u.uCamPos, eye);
+    gl.uniform3fv(u.uLightDir, light.Direction);
+    gl.uniform3fv(u.uLightColor, light.Color);
+    gl.uniform1f(u.uBrightness, light.Brightness[0]);
+    gl.uniform1f(u.uAmbient, light.Ambient[0]);
+    gl.uniform1i(u.uTex, 0);
+    var solid = list.filter(function(d) {
+      return !d.seeThrough;
+    });
+    var seeThrough = list.filter(function(d) {
+      return d.seeThrough;
+    });
+    seeThrough.forEach(function(d) {
+      var dx = d.matrix[12] - eye[0], dy = d.matrix[13] - eye[1], dz = d.matrix[14] - eye[2];
+      d.distance = dx * dx + dy * dy + dz * dz;
+    });
+    seeThrough.sort(function(a, b) {
+      return b.distance - a.distance;
+    });
+    var self = this;
+    gl.depthMask(true);
+    solid.forEach(function(d) {
+      self._drawOne(d);
+    });
+    gl.depthMask(false);
+    seeThrough.forEach(function(d) {
+      self._drawOne(d);
+    });
+    gl.depthMask(true);
+  };
+  Render3D.prototype._drawOne = function(d) {
+    var gl = this._gl, u = this._shader.u;
+    var gpu = this._gpu.get(d.geometry);
+    if (!gpu) {
+      gpu = upload(gl, d.geometry);
+      this._gpu.set(d.geometry, gpu);
+    }
+    gl.uniformMatrix4fv(u.uModel, false, d.matrix);
+    gl.uniformMatrix3fv(u.uNormalMat, false, normalMatrix(d.matrix));
+    gl.uniform4fv(u.uColor, d.color);
+    gl.uniform1f(u.uCutoff, d.cutoff);
+    gl.uniform1f(u.uShine, d.shine);
+    gl.uniform1f(u.uSpec, d.spec);
+    gl.uniform1i(u.uUnlit, d.unlit ? 1 : 0);
+    gl.uniform1i(u.uHasTex, gpu.texture ? 1 : 0);
+    if (gpu.texture) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, gpu.texture);
+    }
+    gl.bindVertexArray(gpu.vao);
+    if (!gpu.hasColors) gl.vertexAttrib4f(3, 1, 1, 1, 1);
+    gl.drawElements(gl.TRIANGLES, gpu.count, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null);
+  };
+  Render3D.prototype._letDrag = function() {
+    var self = this, canvas = this.Canvas, last = null;
+    canvas.classList.add("webtween-3d-drag");
+    function move(e) {
+      if (!last) return;
+      var dx = e.clientX - last.x, dy = e.clientY - last.y;
+      last = { x: e.clientX, y: e.clientY };
+      var cam = self.Camera._v;
+      var o = [cam.Position[0] - cam.LookAt[0], cam.Position[1] - cam.LookAt[1], cam.Position[2] - cam.LookAt[2]];
+      var r = Math.sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]) || 1;
+      var turn = Math.atan2(o[0], o[2]) - dx * 8e-3;
+      var tilt = Math.max(-1.45, Math.min(1.45, Math.asin(o[1] / r) + dy * 8e-3));
+      self.Camera._v.Position = [
+        cam.LookAt[0] + r * Math.cos(tilt) * Math.sin(turn),
+        cam.LookAt[1] + r * Math.sin(tilt),
+        cam.LookAt[2] + r * Math.cos(tilt) * Math.cos(turn)
+      ];
+      self._changed();
+    }
+    function stop() {
+      last = null;
+      canvas.classList.remove("webtween-3d-dragging");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+    }
+    this._onPointerDown = function(e) {
+      if (e.button !== 0) return;
+      last = { x: e.clientX, y: e.clientY };
+      canvas.classList.add("webtween-3d-dragging");
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop);
+      window.addEventListener("pointercancel", stop);
+    };
+    this._stopDrag = stop;
+    canvas.addEventListener("pointerdown", this._onPointerDown);
+  };
+  Render3D.prototype.Add = function(element) {
+    if (!element || !element._isElement3D) throw oops('Add needs an Element3D, like scene.Add(new Element3D({ Shape: "Cube" })).');
+    element.Parent = this;
+    return element;
+  };
+  Render3D.prototype.GetChildren = function() {
+    return this._children.slice();
+  };
+  Render3D.prototype.Destroy = function() {
+    this._children.slice().forEach(function(child) {
+      child.Destroy();
+    });
+    if (this._frame !== null) cancelAnimationFrame(this._frame);
+    if (this._sizeWatcher) this._sizeWatcher.disconnect();
+    if (this._screenWatcher) this._screenWatcher.disconnect();
+    if (this._stopDrag) this._stopDrag();
+    if (this._gl) {
+      var lose = this._gl.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext();
+      this._gl = null;
+    }
+    this.Instance.remove();
+  };
+  Render3D.prototype.add = Render3D.prototype.Add;
+  Render3D.prototype.render = Render3D.prototype.Render;
+  Render3D.prototype.getChildren = Render3D.prototype.GetChildren;
+  Render3D.prototype.destroy = Render3D.prototype.Destroy;
+  Render3D["new"] = function(settings) {
+    return new Render3D(settings);
+  };
+  function Camera3D(scene, settings) {
+    this._scene = scene;
+    this._v = { Position: [0, 1.5, 5], LookAt: [0, 0, 0], FieldOfView: [45] };
+    setAll(this, settings, ["Position", "LookAt", "FieldOfView"]);
+  }
+  defineProps(Camera3D, { Position: "vector", LookAt: "vector", FieldOfView: "number" });
+  Camera3D.prototype._changed = function() {
+    this._scene._changed();
+  };
+  Camera3D.prototype.Name = "Camera";
+  function Light3D(scene, settings) {
+    this._scene = scene;
+    this._v = { Direction: [-0.6, -1, -0.5], Color: [1, 1, 1], Brightness: [0.9], Ambient: [0.45] };
+    setAll(this, settings, ["Direction", "Color", "Brightness", "Ambient"]);
+  }
+  defineProps(Light3D, { Direction: "vector", Color: "color", Brightness: "number", Ambient: "number" });
+  Light3D.prototype._changed = function() {
+    this._scene._changed();
+  };
+  Light3D.prototype.Name = "Light";
+  function setAll(thing, settings, names) {
+    names.forEach(function(name) {
+      if (settings[name] !== void 0) thing[name] = settings[name];
+    });
+  }
+  var RENDER_3D_CSS = [
+    ".webtween-3d { position: relative; width: 100%; }",
+    ".webtween-3d > canvas { display: block; width: 100%; height: 100%; }",
+    ".webtween-3d > canvas.webtween-3d-drag { cursor: grab; touch-action: pan-y; }",
+    ".webtween-3d > canvas.webtween-3d-dragging { cursor: grabbing; }"
+  ].join("\n");
+
+  // src/hidden/three/shapes.js
+  var SEGMENTS = 64;
+  function spin(parts) {
+    var positions = [], normals = [], uvs = [], indices = [];
+    parts.forEach(function(rows) {
+      var first = positions.length / 3;
+      rows.forEach(function(row) {
+        for (var j = 0; j <= SEGMENTS; j++) {
+          var turn = j / SEGMENTS * Math.PI * 2;
+          var c = Math.cos(turn), s = -Math.sin(turn);
+          positions.push(row.r * c, row.y, row.r * s);
+          normals.push(row.nr * c, row.ny, row.nr * s);
+          uvs.push(j / SEGMENTS, row.v);
+        }
+      });
+      var across = SEGMENTS + 1;
+      for (var i = 0; i < rows.length - 1; i++) {
+        for (var k = 0; k < SEGMENTS; k++) {
+          var a = first + i * across + k, b = a + across, c2 = b + 1, d = a + 1;
+          indices.push(a, b, c2, a, c2, d);
+        }
+      }
+    });
+    return pack(positions, normals, uvs, indices);
+  }
+  function pack(positions, normals, uvs, indices) {
+    return {
+      positions: new Float32Array(positions),
+      normals: new Float32Array(normals),
+      uvs: new Float32Array(uvs),
+      colors: null,
+      indices: new Uint32Array(indices)
+    };
+  }
+  function flatRow(r, y, up, v) {
+    return { r, y, nr: 0, ny: up ? 1 : -1, v };
+  }
+  function makeCube() {
+    var faces = [
+      { n: [1, 0, 0], u: [0, 0, -1], v: [0, 1, 0] },
+      { n: [-1, 0, 0], u: [0, 0, 1], v: [0, 1, 0] },
+      { n: [0, 1, 0], u: [1, 0, 0], v: [0, 0, -1] },
+      { n: [0, -1, 0], u: [1, 0, 0], v: [0, 0, 1] },
+      { n: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0] },
+      { n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0] }
+    ];
+    var corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    var positions = [], normals = [], uvs = [], indices = [];
+    faces.forEach(function(f, i) {
+      corners.forEach(function(c) {
+        for (var k = 0; k < 3; k++) positions.push((f.n[k] + f.u[k] * c[0] + f.v[k] * c[1]) * 0.5);
+        normals.push(f.n[0], f.n[1], f.n[2]);
+        uvs.push((c[0] + 1) / 2, (1 - c[1]) / 2);
+      });
+      var at = i * 4;
+      indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+    });
+    return pack(positions, normals, uvs, indices);
+  }
+  function makeSphere() {
+    var rows = [], ROWS = 40;
+    for (var i = 0; i <= ROWS; i++) {
+      var down = i / ROWS * Math.PI;
+      rows.push({ r: Math.sin(down) * 0.5, y: Math.cos(down) * 0.5, nr: Math.sin(down), ny: Math.cos(down), v: i / ROWS });
+    }
+    return spin([rows]);
+  }
+  function makeCylinder() {
+    return spin([
+      [flatRow(0, 0.5, true, 0), flatRow(0.5, 0.5, true, 0)],
+      [{ r: 0.5, y: 0.5, nr: 1, ny: 0, v: 0 }, { r: 0.5, y: -0.5, nr: 1, ny: 0, v: 1 }],
+      [flatRow(0.5, -0.5, false, 1), flatRow(0, -0.5, false, 1)]
+    ]);
+  }
+  function makeCone() {
+    var len = Math.sqrt(1.25);
+    return spin([
+      [{ r: 0, y: 0.5, nr: 1 / len, ny: 0.5 / len, v: 0 }, { r: 0.5, y: -0.5, nr: 1 / len, ny: 0.5 / len, v: 1 }],
+      [flatRow(0.5, -0.5, false, 1), flatRow(0, -0.5, false, 1)]
+    ]);
+  }
+  function makeTorus() {
+    var RING = 0.35, TUBE = 0.15, rows = [], AROUND = 32;
+    for (var i = 0; i <= AROUND; i++) {
+      var a = i / AROUND * Math.PI * 2;
+      rows.push({ r: RING + TUBE * Math.cos(a), y: -TUBE * Math.sin(a), nr: Math.cos(a), ny: -Math.sin(a), v: i / AROUND });
+    }
+    return spin([rows]);
+  }
+  function makePlane() {
+    return pack(
+      [-0.5, 0, 0.5, 0.5, 0, 0.5, 0.5, 0, -0.5, -0.5, 0, -0.5],
+      [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0],
+      [0, 1, 1, 1, 1, 0, 0, 0],
+      [0, 1, 2, 0, 2, 3]
+    );
+  }
+  var SHAPES = {
+    Cube: { make: makeCube, natural: [1, 1, 1], size: [1, 1, 1] },
+    Sphere: { make: makeSphere, natural: [1, 1, 1], size: [1, 1, 1] },
+    Cylinder: { make: makeCylinder, natural: [1, 1, 1], size: [1, 1, 1] },
+    Cone: { make: makeCone, natural: [1, 1, 1], size: [1, 1, 1] },
+    Torus: { make: makeTorus, natural: [1, 0.3, 1], size: [1, 0.3, 1] },
+    Plane: { make: makePlane, natural: [1, 0, 1], size: [4, 0, 4] }
+  };
+  var SHAPE_NAMES = {
+    cube: "Cube",
+    box: "Cube",
+    block: "Cube",
+    sphere: "Sphere",
+    ball: "Sphere",
+    cylinder: "Cylinder",
+    cone: "Cone",
+    torus: "Torus",
+    taurus: "Torus",
+    donut: "Torus",
+    doughnut: "Torus",
+    ring: "Torus",
+    plane: "Plane",
+    floor: "Plane"
+  };
+  var made3 = {};
+  function shapeGeometry(name) {
+    if (!made3[name]) made3[name] = SHAPES[name].make();
+    return made3[name];
+  }
+
+  // src/hidden/three/models.js
+  var cache = {};
+  function loadModel(url) {
+    if (!cache[url]) {
+      cache[url] = fetch(url).then(function(response) {
+        if (!response.ok) throw oops(`Couldn't load the model "` + url + '" (the server said ' + response.status + ").");
+        return response.arrayBuffer();
+      }).then(function(bytes) {
+        var kind = kindOf(url, bytes);
+        if (kind === "glb") return readGlb(bytes, url);
+        if (kind === "gltf") return readGltf(JSON.parse(new TextDecoder().decode(bytes)), null, url);
+        if (kind === "obj") return readObj(new TextDecoder().decode(bytes));
+        throw oops('"' + url + `" isn't a model WebTween can read. Use a .glb, .gltf or .obj file.`);
+      }).then(finishModel);
+      cache[url].catch(function() {
+        delete cache[url];
+      });
+    }
+    return cache[url];
+  }
+  function kindOf(url, bytes) {
+    var head = new Uint8Array(bytes, 0, Math.min(4, bytes.byteLength));
+    if (String.fromCharCode.apply(null, head) === "glTF") return "glb";
+    var ext = url.split(/[?#]/)[0].split(".").pop().toLowerCase();
+    if (ext === "gltf" || ext === "obj") return ext;
+    var start = new TextDecoder().decode(new Uint8Array(bytes, 0, Math.min(200, bytes.byteLength))).trim();
+    if (start.charAt(0) === "{") return "gltf";
+    if (/^(#|v |o |g |mtllib)/m.test(start)) return "obj";
+    return null;
+  }
+  function readGlb(bytes, url) {
+    var view = new DataView(bytes);
+    var json = null, bin = null, at = 12;
+    while (at < bytes.byteLength) {
+      var length = view.getUint32(at, true);
+      var type = view.getUint32(at + 4, true);
+      if (type === 1313821514) json = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, at + 8, length)));
+      else if (type === 5130562) bin = bytes.slice(at + 8, at + 8 + length);
+      at += 8 + length;
+    }
+    if (!json) throw oops('"' + url + '" looks like a .glb file but has nothing in it.');
+    return readGltf(json, bin, url);
+  }
+  function readGltf(gltf, glbBuffer, url) {
+    var needs = (gltf.extensionsRequired || []).filter(function(name) {
+      return ["KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_mesh_quantization"].indexOf(name) < 0;
+    });
+    if (needs.length) {
+      throw oops(
+        '"' + url + '" needs ' + needs.join(", ") + ", which WebTween can't read." + (needs.join().indexOf("draco") >= 0 || needs.join().indexOf("meshopt") >= 0 ? ` It's compressed: export it again without compression (in Blender, untick "Compression").` : "")
+      );
+    }
+    var buffers = Promise.all(
+      (gltf.buffers || []).map(function(buffer, i) {
+        if (buffer.uri === void 0) return glbBuffer;
+        return fetch(new URL(buffer.uri, new URL(url, location.href)).href).then(function(r) {
+          if (!r.ok) throw oops(`Couldn't load "` + buffer.uri + '", which the model "' + url + '" needs.');
+          return r.arrayBuffer();
+        });
+      })
+    );
+    return buffers.then(function(buffers2) {
+      var images = (gltf.images || []).map(function(image, i) {
+        return function() {
+          if (image._loading) return image._loading;
+          var blob;
+          if (image.bufferView !== void 0) {
+            var bv = gltf.bufferViews[image.bufferView];
+            blob = Promise.resolve(new Blob([new Uint8Array(buffers2[bv.buffer], bv.byteOffset || 0, bv.byteLength)], { type: image.mimeType }));
+          } else {
+            blob = fetch(new URL(image.uri, new URL(url, location.href)).href).then(function(r) {
+              return r.blob();
+            });
+          }
+          image._loading = blob.then(function(b) {
+            return createImageBitmap(b);
+          }).catch(function() {
+            console.warn('WebTween: a picture in the model "' + url + `" didn't load, so it'll be plain.`);
+            return null;
+          });
+          return image._loading;
+        };
+      });
+      var parts = [], waiting = [];
+      var scene = gltf.scenes ? gltf.scenes[gltf.scene || 0] : null;
+      var roots = scene ? scene.nodes : (gltf.nodes || []).map(function(n, i) {
+        return i;
+      });
+      function visit(nodeIndex, parentMatrix) {
+        var node = gltf.nodes[nodeIndex];
+        var local;
+        if (node.matrix) local = new Float32Array(node.matrix);
+        else {
+          var t = node.translation || [0, 0, 0], r = node.rotation || [0, 0, 0, 1], s = node.scale || [1, 1, 1];
+          local = multiply(translation(t[0], t[1], t[2]), multiply(fromQuaternion(r), scaling(s[0], s[1], s[2])));
+        }
+        var world = multiply(parentMatrix, local);
+        if (node.mesh !== void 0) {
+          gltf.meshes[node.mesh].primitives.forEach(function(prim) {
+            var part = readPrimitive(gltf, buffers2, prim, world);
+            if (!part) return;
+            parts.push(part);
+            var material = prim.material !== void 0 ? gltf.materials[prim.material] : null;
+            var texture = readMaterial(gltf, material, part);
+            if (texture !== null && images[texture]) {
+              waiting.push(images[texture]().then(function(bitmap) {
+                part.image = bitmap;
+              }));
+            }
+          });
+        }
+        (node.children || []).forEach(function(child) {
+          visit(child, world);
+        });
+      }
+      roots.forEach(function(i) {
+        visit(i, identity());
+      });
+      return Promise.all(waiting).then(function() {
+        return parts;
+      });
+    });
+  }
+  function readMaterial(gltf, material, part) {
+    part.color = [1, 1, 1, 1];
+    part.alphaMode = "OPAQUE";
+    part.alphaCutoff = 0.5;
+    part.roughness = 1;
+    part.metallic = 1;
+    part.unlit = false;
+    if (!material) {
+      part.roughness = 0.6;
+      part.metallic = 0;
+      return null;
+    }
+    var pbr = material.pbrMetallicRoughness || {};
+    if (pbr.baseColorFactor) part.color = pbr.baseColorFactor.slice();
+    if (pbr.roughnessFactor !== void 0) part.roughness = pbr.roughnessFactor;
+    if (pbr.metallicFactor !== void 0) part.metallic = pbr.metallicFactor;
+    part.alphaMode = material.alphaMode || "OPAQUE";
+    if (material.alphaCutoff !== void 0) part.alphaCutoff = material.alphaCutoff;
+    part.unlit = !!(material.extensions && material.extensions.KHR_materials_unlit);
+    if (!pbr.baseColorTexture) return null;
+    var tex = gltf.textures[pbr.baseColorTexture.index];
+    return tex && tex.source !== void 0 ? tex.source : null;
+  }
+  var COUNT = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+  var TYPES = {
+    5120: [Int8Array, 127],
+    5121: [Uint8Array, 255],
+    5122: [Int16Array, 32767],
+    5123: [Uint16Array, 65535],
+    5125: [Uint32Array, 1],
+    5126: [Float32Array, 1]
+  };
+  function readAccessor(gltf, buffers, index) {
+    var acc = gltf.accessors[index];
+    var size = COUNT[acc.type];
+    var out = new Float32Array(acc.count * size);
+    if (acc.bufferView === void 0) return out;
+    var bv = gltf.bufferViews[acc.bufferView];
+    var Kind = TYPES[acc.componentType][0];
+    var scale = acc.normalized ? TYPES[acc.componentType][1] : 1;
+    var stride = bv.byteStride || size * Kind.BYTES_PER_ELEMENT;
+    var data = new DataView(buffers[bv.buffer], (bv.byteOffset || 0) + (acc.byteOffset || 0));
+    var getters = {
+      5120: "getInt8",
+      5121: "getUint8",
+      5122: "getInt16",
+      5123: "getUint16",
+      5125: "getUint32",
+      5126: "getFloat32"
+    };
+    var get = getters[acc.componentType];
+    for (var i = 0; i < acc.count; i++) {
+      for (var k = 0; k < size; k++) {
+        var value = data[get](i * stride + k * Kind.BYTES_PER_ELEMENT, true);
+        out[i * size + k] = acc.normalized ? Math.max(value / scale, -1) : value;
+      }
+    }
+    return out;
+  }
+  function readPrimitive(gltf, buffers, prim, world) {
+    if (prim.mode !== void 0 && prim.mode !== 4) return null;
+    var attrs = prim.attributes;
+    if (attrs.POSITION === void 0) return null;
+    var raw = readAccessor(gltf, buffers, attrs.POSITION);
+    var count = raw.length / 3;
+    var indices;
+    if (prim.indices !== void 0) indices = Uint32Array.from(readAccessor(gltf, buffers, prim.indices));
+    else {
+      indices = new Uint32Array(count);
+      for (var i = 0; i < count; i++) indices[i] = i;
+    }
+    var positions = new Float32Array(raw.length);
+    for (var p = 0; p < count; p++) {
+      var moved = transformPoint(world, raw[p * 3], raw[p * 3 + 1], raw[p * 3 + 2]);
+      positions[p * 3] = moved[0];
+      positions[p * 3 + 1] = moved[1];
+      positions[p * 3 + 2] = moved[2];
+    }
+    var normals;
+    if (attrs.NORMAL !== void 0) {
+      var rawN = readAccessor(gltf, buffers, attrs.NORMAL);
+      var nm = normalMatrix(world);
+      normals = new Float32Array(rawN.length);
+      for (var n = 0; n < count; n++) {
+        var x = rawN[n * 3], y = rawN[n * 3 + 1], z = rawN[n * 3 + 2];
+        var turned = normalize([
+          nm[0] * x + nm[3] * y + nm[6] * z,
+          nm[1] * x + nm[4] * y + nm[7] * z,
+          nm[2] * x + nm[5] * y + nm[8] * z
+        ]);
+        normals[n * 3] = turned[0];
+        normals[n * 3 + 1] = turned[1];
+        normals[n * 3 + 2] = turned[2];
+      }
+    } else {
+      normals = makeNormals(positions, indices);
+    }
+    if (determinant(world) < 0) {
+      for (var t = 0; t < indices.length; t += 3) {
+        var keep = indices[t + 1];
+        indices[t + 1] = indices[t + 2];
+        indices[t + 2] = keep;
+      }
+    }
+    var colors = null;
+    if (attrs.COLOR_0 !== void 0) {
+      var rawC = readAccessor(gltf, buffers, attrs.COLOR_0);
+      var parts = rawC.length / count;
+      colors = new Float32Array(count * 4);
+      for (var c = 0; c < count; c++) {
+        colors[c * 4] = rawC[c * parts];
+        colors[c * 4 + 1] = rawC[c * parts + 1];
+        colors[c * 4 + 2] = rawC[c * parts + 2];
+        colors[c * 4 + 3] = parts === 4 ? rawC[c * parts + 3] : 1;
+      }
+    }
+    return {
+      positions,
+      normals,
+      uvs: attrs.TEXCOORD_0 !== void 0 ? readAccessor(gltf, buffers, attrs.TEXCOORD_0) : null,
+      colors,
+      indices,
+      image: null
+    };
+  }
+  function determinant(m) {
+    return m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]);
+  }
+  function makeNormals(positions, indices) {
+    var normals = new Float32Array(positions.length);
+    for (var i = 0; i < indices.length; i += 3) {
+      var a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
+      var e1 = [positions[b] - positions[a], positions[b + 1] - positions[a + 1], positions[b + 2] - positions[a + 2]];
+      var e2 = [positions[c] - positions[a], positions[c + 1] - positions[a + 1], positions[c + 2] - positions[a + 2]];
+      var n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      [a, b, c].forEach(function(v) {
+        normals[v] += n[0];
+        normals[v + 1] += n[1];
+        normals[v + 2] += n[2];
+      });
+    }
+    for (var j = 0; j < normals.length; j += 3) {
+      var len = Math.sqrt(normals[j] * normals[j] + normals[j + 1] * normals[j + 1] + normals[j + 2] * normals[j + 2]) || 1;
+      normals[j] /= len;
+      normals[j + 1] /= len;
+      normals[j + 2] /= len;
+    }
+    return normals;
+  }
+  function readObj(text) {
+    var vs = [], vts = [], vns = [];
+    var positions = [], uvs = [], normals = [], hasUv = false, hasNormals = true;
+    var lines = text.split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      var bits = line.split(/\s+/);
+      var tag = bits[0];
+      if (tag === "v") vs.push([+bits[1], +bits[2], +bits[3]]);
+      else if (tag === "vt") vts.push([+bits[1], 1 - (+bits[2] || 0)]);
+      else if (tag === "vn") vns.push([+bits[1], +bits[2], +bits[3]]);
+      else if (tag === "f") {
+        var corners = bits.slice(1).map(function(corner) {
+          var ids = corner.split("/");
+          var pick4 = function(id, list) {
+            if (!id) return null;
+            var n = parseInt(id, 10);
+            return list[n < 0 ? list.length + n : n - 1] || null;
+          };
+          return { v: pick4(ids[0], vs), vt: pick4(ids[1], vts), vn: pick4(ids[2], vns) };
+        });
+        for (var k = 1; k < corners.length - 1; k++) {
+          [corners[0], corners[k], corners[k + 1]].forEach(function(c) {
+            if (!c.v) return;
+            positions.push(c.v[0], c.v[1], c.v[2]);
+            if (c.vt) hasUv = true;
+            uvs.push(c.vt ? c.vt[0] : 0, c.vt ? c.vt[1] : 0);
+            if (!c.vn) hasNormals = false;
+            normals.push(c.vn ? c.vn[0] : 0, c.vn ? c.vn[1] : 0, c.vn ? c.vn[2] : 0);
+          });
+        }
+      }
+    }
+    if (!positions.length) throw oops("That .obj file has no faces in it.");
+    var count = positions.length / 3;
+    var indices = new Uint32Array(count);
+    for (var j = 0; j < count; j++) indices[j] = j;
+    var pos = new Float32Array(positions);
+    var norms = new Float32Array(normals);
+    if (!hasNormals) {
+      var welded = weld(pos, indices);
+      var smooth = makeNormals(pos, welded);
+      for (var w = 0; w < count; w++) {
+        norms[w * 3] = smooth[welded[w] * 3];
+        norms[w * 3 + 1] = smooth[welded[w] * 3 + 1];
+        norms[w * 3 + 2] = smooth[welded[w] * 3 + 2];
+      }
+    }
+    return [
+      {
+        positions: pos,
+        normals: norms,
+        uvs: hasUv ? new Float32Array(uvs) : null,
+        colors: null,
+        indices,
+        image: null,
+        color: [1, 1, 1, 1],
+        alphaMode: "OPAQUE",
+        alphaCutoff: 0.5,
+        roughness: 0.6,
+        metallic: 0,
+        unlit: false
+      }
+    ];
+  }
+  function weld(positions, indices) {
+    var seen = {}, out = new Uint32Array(indices.length);
+    for (var i = 0; i < indices.length; i++) {
+      var v = indices[i] * 3;
+      var key = positions[v].toFixed(5) + "," + positions[v + 1].toFixed(5) + "," + positions[v + 2].toFixed(5);
+      if (seen[key] === void 0) seen[key] = indices[i];
+      out[i] = seen[key];
+    }
+    return out;
+  }
+  function finishModel(parts) {
+    if (!parts.length) throw oops("That model has no shapes in it that WebTween can draw.");
+    var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    parts.forEach(function(part) {
+      var p = part.positions;
+      for (var i = 0; i < p.length; i += 3) {
+        for (var k = 0; k < 3; k++) {
+          if (p[i + k] < min[k]) min[k] = p[i + k];
+          if (p[i + k] > max[k]) max[k] = p[i + k];
+        }
+      }
+    });
+    return { parts, min, max };
+  }
+
+  // src/public/3d/Element3D.js
+  function Element3D(settings) {
+    if (!(this instanceof Element3D)) return new Element3D(settings);
+    settings = settings || {};
+    this._isElement3D = true;
+    this._children = [];
+    this._parent = null;
+    this._visible = settings.Visible !== false;
+    this.Loaded = new Signal();
+    this.IsLoaded = false;
+    var shape = settings.Model ? null : readShape(settings.Shape === void 0 ? "Cube" : settings.Shape);
+    this._shape = shape;
+    this._v = {
+      Position: [0, 0, 0],
+      Rotation: [0, 0, 0],
+      Size: shape ? SHAPES[shape].size.slice() : [1, 1, 1],
+      Color: [0.8, 0.8, 0.82],
+      Transparency: [0]
+    };
+    this._ownColor = settings.Color !== void 0;
+    var self = this;
+    ["Position", "Rotation", "Size", "Color", "Transparency"].forEach(function(name) {
+      if (settings[name] !== void 0) self[name] = settings[name];
+    });
+    this.Material = settings.Material === void 0 ? settings.Model ? "Auto" : "Plastic" : settings.Material;
+    this.Name = settings.Name || shape || String(settings.Model).split("/").pop();
+    if (settings.Model) {
+      this.Model = settings.Model;
+      loadModel(settings.Model).then(
+        function(model) {
+          self._model = model;
+          self._loaded();
+        },
+        function(err) {
+          console.error(err && err.message ? err.message : err);
+        }
+      );
+    } else {
+      Promise.resolve().then(function() {
+        self._loaded();
+      });
+    }
+    if (settings.Parent) this.Parent = settings.Parent;
+  }
+  defineProps(Element3D, { Position: "vector", Rotation: "vector", Size: "vector", Color: "color", Transparency: "number" });
+  var MATERIALS = { Plastic: true, Matte: true, Metal: true, Neon: true, Auto: true };
+  var LOOKS = {
+    Plastic: { spec: 0.3, shine: 40 },
+    Matte: { spec: 0, shine: 1 },
+    Metal: { spec: 0.9, shine: 90 },
+    Neon: { spec: 0, shine: 1, unlit: true }
+  };
+  function readShape(name) {
+    var shape = SHAPE_NAMES[String(name).toLowerCase()];
+    if (!shape) throw oops('"' + name + `" isn't a shape. Try one of: ` + Object.keys(SHAPES).join(", ") + ".");
+    return shape;
+  }
+  Element3D.prototype._loaded = function() {
+    this.IsLoaded = true;
+    this._changed();
+    this.Loaded._fire();
+  };
+  Element3D.prototype._sceneOf = function() {
+    var at = this._parent;
+    while (at && !at._isScene) at = at._parent;
+    return at;
+  };
+  Element3D.prototype._changed = function(name) {
+    if (name === "Color") this._ownColor = true;
+    var scene = this._sceneOf();
+    if (scene) scene._changed();
+  };
+  Object.defineProperty(Element3D.prototype, "Shape", {
+    get: function() {
+      return this._shape;
+    },
+    set: function(value) {
+      if (!this._shape) throw oops("This Element3D is a Model, so it can't change Shape. Make a new Element3D instead.");
+      this._shape = readShape(value);
+      this._changed();
+    }
+  });
+  Object.defineProperty(Element3D.prototype, "Material", {
+    get: function() {
+      return this._material;
+    },
+    set: function(value) {
+      this._material = pickName(value, MATERIALS, "Material");
+      this._changed();
+    }
+  });
+  Object.defineProperty(Element3D.prototype, "Visible", {
+    get: function() {
+      return this._visible;
+    },
+    set: function(value) {
+      this._visible = !!value;
+      this._changed();
+    }
+  });
+  Object.defineProperty(Element3D.prototype, "Parent", {
+    get: function() {
+      return this._parent;
+    },
+    set: function(value) {
+      if (value === void 0) value = null;
+      if (value !== null && !value._isScene && !value._isElement3D) {
+        throw oops("An Element3D's Parent should be a Render3D (the 3D frame) or another Element3D.");
+      }
+      for (var at = value; at; at = at._parent) {
+        if (at === this) throw oops("An Element3D can't go inside itself.");
+      }
+      var before = this._sceneOf();
+      if (this._parent) {
+        var list = this._parent._children;
+        list.splice(list.indexOf(this), 1);
+      }
+      this._parent = value;
+      if (value) value._children.push(this);
+      if (before) before._changed();
+      this._changed();
+    }
+  });
+  Element3D.prototype._collect = function(parentMatrix, list) {
+    if (!this._visible) return;
+    var v = this._v;
+    var place = multiply(translation(v.Position[0], v.Position[1], v.Position[2]), rotation(v.Rotation[0], v.Rotation[1], v.Rotation[2]));
+    var world = parentMatrix ? multiply(parentMatrix, place) : place;
+    var self = this;
+    this._children.forEach(function(child) {
+      child._collect(world, list);
+    });
+    var see = 1 - Math.max(0, Math.min(1, v.Transparency[0]));
+    if (see <= 0) return;
+    var look = LOOKS[this._material] || (this._shape ? LOOKS.Plastic : null);
+    if (this._shape) {
+      var natural = SHAPES[this._shape].natural;
+      var stretch = scaling(
+        natural[0] ? v.Size[0] / natural[0] : 1,
+        natural[1] ? v.Size[1] / natural[1] : 1,
+        natural[2] ? v.Size[2] / natural[2] : 1
+      );
+      list.push({
+        geometry: shapeGeometry(this._shape),
+        matrix: multiply(world, stretch),
+        color: [v.Color[0], v.Color[1], v.Color[2], see],
+        seeThrough: see < 1,
+        cutoff: -1,
+        spec: look.spec,
+        shine: look.shine,
+        unlit: !!look.unlit
+      });
+      return;
+    }
+    var model = this._model;
+    if (!model) return;
+    var fit = Infinity;
+    for (var k = 0; k < 3; k++) {
+      var extent = model.max[k] - model.min[k];
+      if (extent > 1e-6) fit = Math.min(fit, v.Size[k] / extent);
+    }
+    if (!isFinite(fit)) fit = 1;
+    var matrix = multiply(
+      world,
+      multiply(
+        scaling(fit, fit, fit),
+        translation(-(model.min[0] + model.max[0]) / 2, -(model.min[1] + model.max[1]) / 2, -(model.min[2] + model.max[2]) / 2)
+      )
+    );
+    model.parts.forEach(function(part) {
+      var color = self._ownColor ? [v.Color[0], v.Color[1], v.Color[2], 1] : part.color.slice();
+      color[3] *= see;
+      var smooth = 1 - part.roughness;
+      var partLook = look || { spec: smooth * smooth * 0.8, shine: 8 + smooth * 90, unlit: part.unlit };
+      list.push({
+        geometry: part,
+        matrix,
+        color,
+        seeThrough: color[3] < 1 || part.alphaMode === "BLEND",
+        cutoff: part.alphaMode === "MASK" ? part.alphaCutoff : -1,
+        spec: partLook.spec,
+        shine: partLook.shine,
+        unlit: !!partLook.unlit
+      });
+    });
+  };
+  Element3D.prototype.GetChildren = function() {
+    return this._children.slice();
+  };
+  Element3D.prototype.Destroy = function() {
+    this._children.slice().forEach(function(child) {
+      child.Destroy();
+    });
+    this.Parent = null;
+  };
+  Element3D.prototype.getChildren = Element3D.prototype.GetChildren;
+  Element3D.prototype.destroy = Element3D.prototype.Destroy;
+  Element3D["new"] = function(settings) {
+    return new Element3D(settings);
+  };
+
   // src/index.js
   var WebTween = {
     // animation
@@ -3209,6 +4568,7 @@
     TweenInfo,
     Enum,
     Color3,
+    Vector3,
     Tween,
     Timeline,
     ScrollableFrame,
@@ -3232,7 +4592,10 @@
     Lightbox,
     CompareSlider,
     Hotspots,
-    Spin360
+    Spin360,
+    // 3D
+    Render3D,
+    Element3D
   };
   window.WebTween = WebTween;
   Object.keys(WebTween).forEach(function(name) {

@@ -11,7 +11,8 @@ import { Tween } from "./Tween.js";
 var TweenService = {
   /**
    * Make a tween.
-   *   thing:     an element, or a CSS selector like "#box" or ".card"
+   *   thing:     an element, a CSS selector like "#box" or ".card", or a 3D thing
+   *              (an Element3D, scene.Camera or scene.Light)
    *   tweenInfo: a TweenInfo (or leave it out for the default: 1 second, Quad, Out)
    *   goals:     what it should look like at the end, e.g. { X: 100, Transparency: 0.5 }
    */
@@ -24,7 +25,7 @@ var TweenService = {
           "Couldn't find anything on the page matching \"" + thing + '".',
         );
     }
-    if (!el || el.nodeType !== 1) {
+    if (!el || (el.nodeType !== 1 && !el._tweenProp)) {
       throw oops(
         'The first thing you give Create should be an element on the page, or a selector like "#box".',
       );

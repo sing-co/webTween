@@ -15,13 +15,13 @@ function Tween(instance, tweenInfo, goals) {
   this.TweenInfo = tweenInfo;
   this.PlaybackState = PlaybackState.Begin;
   this.Completed = new Signal();
-  this._goals = readGoals(goals);
+  this._goals = readGoals(goals, instance);
   this._elapsed = 0;
   this._startTime = 0;
   this._pausedFrom = null;
 }
 
-function readGoals(goals) {
+function readGoals(goals, instance) {
   if (!goals || typeof goals !== "object") {
     throw oops(
       "The third thing you give Create should be a list of goals, like { X: 100, Transparency: 0.5 }.",
@@ -29,6 +29,7 @@ function readGoals(goals) {
   }
   return Object.keys(goals).map(function (name) {
     var value = goals[name];
+    if (instance && instance._tweenProp) return read3DGoal(instance, name, value);
     var moveName = TRANSFORM_NAMES[name.toLowerCase()];
     if (moveName) {
       var target =
@@ -94,6 +95,23 @@ function readGoals(goals) {
   });
 }
 
+// 3D things (Element3D, scene.Camera, scene.Light) say which of their properties can tween.
+function read3DGoal(instance, name, value) {
+  var prop = instance._tweenProp(name);
+  if (!prop) {
+    throw oops(
+      'Can\'t animate "' + name + '" on ' + (instance.Name || "this") + ". Try one of: " + instance._tweenNames.join(", ") + ".",
+    );
+  }
+  return { id: "prop:" + prop.key, kind: "prop", key: prop.key, prop: prop, target: prop.parse(value) };
+}
+
+function blend(from, to, alpha) {
+  return from.map(function (n, i) {
+    return n + (to[i] - n) * alpha;
+  });
+}
+
 Tween.prototype._isRunning = function () {
   var s = this.PlaybackState;
   return s === "Playing" || s === "Delayed" || s === "Paused";
@@ -110,7 +128,7 @@ Tween.prototype._touchesSameThing = function (other) {
 // Turn off CSS transitions on the element while we animate it, so they don't fight.
 Tween.prototype._hold = function () {
   var m = memoryOf(this.Instance);
-  if (m.holds++ === 0) {
+  if (m.holds++ === 0 && this.Instance.style) {
     m.savedTransition = this.Instance.style.transition;
     this.Instance.style.transition = "none";
   }
@@ -119,7 +137,7 @@ Tween.prototype._release = function () {
   var el = this.Instance,
     m = memoryOf(el);
   m.tweens.delete(this);
-  if (--m.holds === 0) {
+  if (--m.holds === 0 && el.style) {
     void getComputedStyle(el).opacity; // let the final values land before transitions come back
     el.style.transition = m.savedTransition;
   }
@@ -130,6 +148,10 @@ Tween.prototype._capture = function () {
   var el = this.Instance,
     move = memoryOf(el).move;
   this._goals.forEach(function (goal) {
+    if (goal.kind === "prop") {
+      goal.start = goal.prop.read();
+      return;
+    }
     if (goal.kind === "move") {
       if (goal.key === "X" || goal.key === "Y") {
         var start = move[goal.key];
@@ -170,6 +192,10 @@ Tween.prototype._apply = function (alpha) {
     m = memoryOf(el),
     moved = false;
   this._goals.forEach(function (goal) {
+    if (goal.kind === "prop") {
+      goal.prop.write(blend(goal.start, goal.target, alpha));
+      return;
+    }
     if (goal.kind === "move") {
       moved = true;
       if (goal.key === "X" || goal.key === "Y") {
@@ -217,6 +243,10 @@ Tween.prototype._applyEnd = function (backAtStart) {
     m = memoryOf(el),
     moved = false;
   this._goals.forEach(function (goal) {
+    if (goal.kind === "prop") {
+      goal.prop.write((backAtStart ? goal.start : goal.target).slice());
+      return;
+    }
     if (goal.kind === "move") {
       moved = true;
       m.move[goal.key] = backAtStart ? goal.start : goal.target;

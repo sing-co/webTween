@@ -44,6 +44,8 @@
   .demo h3 { margin-top: 18px; font-size: 26px; }
   .demo p { margin-top: 6px; color: var(--soft); }
   .demo:hover h3 { text-decoration: underline; text-underline-offset: 0.15em; }
+  .demo-wide { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: center; }
+  .demo-wide h3 { margin-top: 0; }
 
   .start { padding: 140px var(--margin); background: var(--dark); color: var(--paper); }
   .start > p { color: #bdbab1; }
@@ -57,6 +59,8 @@
   @media (max-width: 860px) {
     .top { grid-template-columns: 1fr; padding-top: 72px; }
     .grid { grid-template-columns: 1fr; }
+    .demo-wide { grid-template-columns: 1fr; gap: 0; }
+    .demo-wide h3 { margin-top: 18px; }
   }
 </style>
 </head>
@@ -78,7 +82,7 @@
   </header>
 
   <div class="strip" id="strip" aria-label="What's in WebTween">
-    <span>Tweens ✦</span><span>Timeline ✦</span><span>ScrollableFrame ✦</span><span>Reveal ✦</span><span>Parallax ✦</span><span>TextReveal ✦</span><span>Marquee ✦</span><span>Tabs ✦</span><span>Accordion ✦</span><span>Lightbox ✦</span><span>Countdown ✦</span><span>Spin360 ✦</span><span>Hotspots ✦</span>
+    <span>Tweens ✦</span><span>Timeline ✦</span><span>ScrollableFrame ✦</span><span>Reveal ✦</span><span>Parallax ✦</span><span>TextReveal ✦</span><span>Marquee ✦</span><span>Tabs ✦</span><span>Accordion ✦</span><span>Lightbox ✦</span><span>Countdown ✦</span><span>Spin360 ✦</span><span>Hotspots ✦</span><span>3D ✦</span>
   </div>
 
   <section class="demos" aria-labelledby="demos-title">
@@ -104,6 +108,13 @@
         <img src="webTween/media/timeline.gif" alt="Shapes and words animating in order, with a timeline panel being scrubbed back" width="760" height="475" loading="lazy">
         <h3>Timeline</h3>
         <p>Line animations up, then play, slow down or scrub through them</p>
+      </a>
+      <a class="demo demo-wide" href="webTween/3d-demo.html">
+        <img src="webTween/media/3d.gif" alt="Shapes dropping into a 3D scene and being dragged round, then a 3D mug turning" width="760" height="475" loading="lazy">
+        <div>
+          <h3>New: 3D</h3>
+          <p>Render3D and Element3D: shapes and your own models, moved with TweenService like Roblox parts</p>
+        </div>
       </a>
     </div>
   </section>

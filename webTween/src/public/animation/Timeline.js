@@ -108,7 +108,8 @@ function nameOf(kind, thing) {
   if (kind === "timeline") return thing.Name;
   if (kind === "function") return thing.name ? thing.name + "()" : "function";
   var el = thing.Instance;
-  var who = el.id ? "#" + el.id
+  var who = !el.tagName ? el.Name || "3D"
+    : el.id ? "#" + el.id
     : el.classList.length ? "." + el.classList[0]
       : el.tagName.toLowerCase();
   var what = thing._goals.map(function (goal) {

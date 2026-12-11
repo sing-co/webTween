@@ -14,6 +14,10 @@ If you've made a tween in Roblox, you already know how to use this.
 | <img src="webTween/media/restaurant.gif" alt="Menu tabs switching, then a photo growing to fill the screen"> | <img src="webTween/media/timeline.gif" alt="Shapes and words animating in order, with a timeline panel scrubbed back"> |
 | **[A restaurant](https://sing-co.github.io/webTween/webTween/components-demo.html#restaurant)** · Tabs, OpeningHours, Lightbox | **[Timeline](https://sing-co.github.io/webTween/webTween/timeline-demo.html)** · play, slow down and scrub through animations |
 
+<p align="center"><img src="webTween/media/3d.gif" width="640" alt="Shapes dropping into a 3D scene and being dragged round, then a 3D mug turning"></p>
+
+<p align="center"><b><a href="https://sing-co.github.io/webTween/webTween/3d-demo.html">New: 3D</a></b> · shapes and 3D models you move with TweenService, like Roblox parts</p>
+
 **What's in it**
 
 - **Tweens:** `TweenService`, `TweenInfo`, `Color3` and `Enum`, working like Roblox's
@@ -22,6 +26,7 @@ If you've made a tween in Roblox, you already know how to use this.
 - **Text:** `TextReveal` (headings rise in word by word), `TextRotator` (a word that keeps changing), `CountUp` (numbers count up)
 - **Pictures:** `ImageCard`, `Slideshow`, `Lightbox`, `CompareSlider`, `Hotspots`, `Spin360`, and `Carousel` (a 3D spinning ring)
 - **Page pieces:** `Tabs`, `Accordion`, `Marquee`, `Countdown`, `OpeningHours`, `AddToCalendar`, `Card`
+- **3D:** `Render3D` (the frame) and `Element3D` (shapes, or your own .glb, .gltf and .obj models), moved with TweenService using `Vector3`
 
 [Which pieces to use for a product launch, a product page, a restaurant, an event or a hotel](#building-a-whole-page-which-pieces-to-use).
 
@@ -582,6 +587,104 @@ You can change any of them later and it takes effect straight away: `carousel.Du
 
 **Changing the looks:** style `.webtween-carousel` (the ring) and `.webtween-card` (each card, plus `img`, `h2` and `p` inside it) and `.webtween-imagecard` (plus `img` and the caption `span`) in your own CSS. Yours wins over WebTween's.
 
+## 3D — shapes and models, moved like Roblox parts
+
+Two pieces: **Render3D** makes the 3D frame on the page, and **Element3D** puts a shape or a model in it. Then you move them with `TweenService`, the same as anything else.
+
+```js
+const scene = Render3D.new({ Parent: "#hero", Height: 500 })
+
+const ring = Element3D.new({
+  Shape: "Torus",
+  Color: Color3.fromRGB(44, 106, 78),
+  Material: "Metal",
+  Parent: scene,
+})
+
+// spin forever
+TweenService.Create(ring, TweenInfo.new(4, "Linear", "Out", -1), { Rotation: Vector3.new(0, 360, 0) }).Play()
+```
+
+No other libraries needed: WebTween draws it with its own small WebGL code.
+
+### Vector3
+
+`Vector3.new(x, y, z)` is a point, a size or a turn, like in Roblox. It never changes once made, so to move something give it a new one:
+
+```js
+part.Position = part.Position.Add(Vector3.new(0, 1, 0))
+```
+
+It has `X`, `Y`, `Z`, `Magnitude`, `.Add()`, `.Sub()`, `.Mul()` and `.Lerp()`. Anywhere a Vector3 goes you can also write `[0, 1, 0]`, or one number for all three (`Size: 2`).
+
+### Render3D settings
+
+| Setting | What it means | Default |
+|---|---|---|
+| `Parent` | Where on the page the frame goes (needed) | |
+| `Height` | How tall the frame is. A number is pixels, or use `"100%"` to fill the Parent | `400` |
+| `Background` | Any CSS background. Leave it out to see the page through | see-through |
+| `DragToRotate` | `true` lets people drag to look around. On phones, swiping sideways turns it and swiping up and down still scrolls the page | `false` |
+| `Camera` | `{ Position, LookAt, FieldOfView }` to start with | from `0, 1.5, 5`, looking at `0, 0, 0`, `45`° |
+| `Light` | `{ Direction, Color, Brightness, Ambient }` to start with | from the top right, white, `0.9`, `0.45` |
+
+`scene.Camera` and `scene.Light` can be changed and tweened like any part:
+
+```js
+TweenService.Create(scene.Camera, TweenInfo.new(1.5, "Quint", "InOut"), { Position: Vector3.new(0, 1, 3) }).Play()
+TweenService.Create(scene.Light, TweenInfo.new(1), { Brightness: 0.2 }).Play()
+```
+
+`Ambient` is the soft light that reaches everywhere, so the shady side isn't black.
+
+**Useful parts:** `scene.Add(part)`, `scene.GetChildren()`, `scene.Instance` (the frame on the page), `scene.Destroy()`.
+
+It only redraws when something changes, and not while it's scrolled off screen, so a still 3D frame costs nothing.
+
+### Element3D settings
+
+| Setting | What it means | Default |
+|---|---|---|
+| `Shape` | `"Cube"`, `"Sphere"`, `"Cylinder"`, `"Cone"`, `"Torus"` or `"Plane"` | `"Cube"` |
+| `Model` | A link to a `.glb`, `.gltf` or `.obj` file, used instead of a Shape | none |
+| `Position` | Where its middle is | `0, 0, 0` |
+| `Rotation` | How it's turned, in degrees around X, Y and Z (Roblox order: Z, then X, then Y) | `0, 0, 0` |
+| `Size` | How big. Models keep their shape and fit inside it | `1, 1, 1` (Torus `1, 0.3, 1`, Plane `4, 0, 4`) |
+| `Color` | Any colour: `Color3.fromRGB(...)`, `"tomato"`, `"#2c6a4e"`. A model keeps its own colours unless you give one | light grey |
+| `Transparency` | `0` is solid, `1` is invisible | `0` |
+| `Material` | `"Plastic"` (a bit shiny), `"Matte"`, `"Metal"` (very shiny) or `"Neon"` (glows flat, ignores light). Models use their own unless you pick one | `"Plastic"` |
+| `Visible` | `false` hides it | `true` |
+| `Parent` | A Render3D, or another Element3D | not drawn |
+| `Name` | A name, shown in Timeline panels | the shape or file name |
+
+You can change any of them later and it redraws: `part.Color = "gold"`.
+
+**Tweenable:** `Position`, `Rotation`, `Size`, `Color` and `Transparency`. Rotation goes the long way if you ask it to, so `Vector3.new(0, 720, 0)` spins twice. They work in a `Timeline` too.
+
+**Parts inside parts:** give an Element3D another Element3D as its `Parent`, and it moves and turns with it (its own Position is then measured from the parent's middle). Size doesn't stretch what's inside.
+
+**Useful parts:** `part.Loaded.Connect(fn)` (a model finished loading; shapes fire it straight away), `part.IsLoaded`, `part.GetChildren()`, `part.Destroy()`.
+
+### Models
+
+```js
+const chair = Element3D.new({ Model: "models/chair.glb", Size: Vector3.new(2, 2, 2), Parent: scene })
+chair.Loaded.Connect(function () {
+  TweenService.Create(chair, TweenInfo.new(1, "Back"), { Position: Vector3.new(0, 0.5, 0) }).Play()
+})
+```
+
+- **`.glb` is the best choice.** It's one file with the colours and pictures inside. In Blender: File → Export → glTF 2.0, format "glTF Binary".
+- Models are moved so their middle is at `Position`, and shrunk or grown to fit inside `Size`.
+- Colours, colour pictures (textures), see-through parts and how shiny each part is all come across.
+- Not supported: animations inside the file, bendy (skinned) characters, and **compressed models** (Draco or meshopt). If a model says it's compressed, export it again with compression turned off.
+- `.obj` files come in as one colour. Set `Color` to pick it.
+- Like videos, models need to come from a server (see Getting started), not a file you double-clicked.
+
+### What 3D can't do (yet)
+
+Shadows, clicking on parts, and lights other than the one sun-like `Light`.
+
 ## How the files are laid out
 
 `webTween/webtween.js` is the only file your pages need. It's made from the files in `webTween/src/`:
@@ -591,11 +694,12 @@ src/
   index.js             the starting point: lists what your page gets
   hidden/              the stuff no one needs to see (easing maths, reading styles, the clock...)
   public/
-    animation/         TweenService, TweenInfo, Tween, Timeline, Enum, Color3, ScrollableFrame,
-                       Reveal, Parallax, TextReveal, TextRotator, CountUp
+    animation/         TweenService, TweenInfo, Tween, Timeline, Enum, Color3, Vector3,
+                       ScrollableFrame, Reveal, Parallax, TextReveal, TextRotator, CountUp
     elements/          Card, ImageCard, Countdown, OpeningHours, AddToCalendar: single building blocks
     buildReferences/   Carousel, Slideshow, Marquee, Tabs, Accordion, Lightbox, CompareSlider,
                        Hotspots, Spin360: things built out of elements + animation
+    3d/                Render3D, Element3D (the drawing itself is in hidden/three/)
 ```
 
 Each file says at the top what it uses from other files (`import`), and at the bottom what it lets other files use (`export`). Anything a file doesn't export stays private to that file.
@@ -637,4 +741,5 @@ npm run watch
 - `X`, `Y`, `Rotation` and `Scale` take over the element's CSS `transform`. If your stylesheet also sets `transform` on the same element, WebTween's will win.
 - CSS `transition`s on an element are paused while a tween is running on it, so they don't fight.
 - `Completed.Wait()` needs `await` in front of it.
+- In 3D, `Rotation` is in degrees like Roblox's `Orientation`, but there's no `CFrame`: set `Position` and `Rotation` separately.
 - Going between two different units doesn't animate. If something is at `X: "-100%"`, tween it to `X: "0%"`, not `X: 0` (a plain number means pixels, and a change of unit starts from 0 in the new unit, so there's nothing to animate).
